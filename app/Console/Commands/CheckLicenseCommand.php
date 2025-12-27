@@ -8,6 +8,9 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\File;
 use Carbon\Carbon;
 
+// ✅ NEW — stable device fingerprint
+use App\Helpers\DeviceFingerprint;
+
 class CheckLicenseCommand extends Command
 {
     protected $signature = 'license:check';
@@ -40,7 +43,6 @@ class CheckLicenseCommand extends Command
             Log::error('License check failed (offline): '.$e->getMessage());
             $this->error('License check failed - no internet connection.');
             
-            // Update last_checked timestamp but don't mark as invalid immediately
             $this->updateLastCheckedTimestamp();
             return 2;
         }
@@ -85,7 +87,6 @@ class CheckLicenseCommand extends Command
         $projectName  = $licenseFound['project']['name'] ?? 'Unknown';
         $expiryDate   = $licenseFound['expiry_date'] ?? '';
 
-        // Update .env with all values
         $this->updateEnv([
             'LICENSE_KEY_ACTIVATION' => 'true',
             'LICENSE_KEY' => 'true',
@@ -96,7 +97,6 @@ class CheckLicenseCommand extends Command
             'LICENSE_EXPIRY' => $expiryDate,
         ]);
 
-        // Update license files with last_checked timestamp
         $currentTime = Carbon::now()->toDateTimeString();
         $licenseText = "status=active\nlicense={$licenseCode}\ncustomer={$customerName}\nproject={$projectName}\nexpiry={$expiryDate}\nlast_checked={$currentTime}\n";
 
@@ -115,7 +115,6 @@ class CheckLicenseCommand extends Command
 
     protected function handleInactiveLicense($licenseCode)
     {
-        // License inactive -> mark as inactive
         $this->markLicenseAsInvalid();
 
         Log::warning('License check: License inactive', ['license' => $licenseCode]);
@@ -124,7 +123,6 @@ class CheckLicenseCommand extends Command
 
     protected function handleLicenseNotFound($licenseCode)
     {
-        // License not found in API -> mark as invalid
         $this->markLicenseAsInvalid();
 
         Log::warning('License check: License not found in API', ['license' => $licenseCode]);
@@ -186,10 +184,7 @@ class CheckLicenseCommand extends Command
         }
     }
 
-    /**
-     * Update .env values safely (ALL values in quotes)
-     */
-    private function updateEnv(array $values)
+    protected function updateEnv(array $values)
     {
         $envPath = base_path('.env');
         if (!File::exists($envPath)) {
@@ -213,5 +208,28 @@ class CheckLicenseCommand extends Command
 
         File::put($envPath, trim($content) . "\n");
         return true;
+    }
+
+    // 🔥 ONLY THIS PART UPDATED — fingerprint replaced
+    protected function saveEncryptedLicenseCache(array $data)
+    {
+        try {
+            $cacheDir = storage_path('framework/.license_cache');
+            $file = $cacheDir . '/license_status.enc';
+            File::ensureDirectoryExists($cacheDir);
+
+            // 🔥 GET STABLE DEVICE FINGERPRINT
+            $data['fingerprint'] = DeviceFingerprint::getFingerprint();
+
+            $data['cache_validity_minutes'] = 5;
+            $data['signature'] = hash('sha256', $data['license_code'] . $data['fingerprint'] . env('APP_KEY'));
+
+            File::put($file, encrypt(json_encode($data)));
+            chmod($file, 0600);
+
+            Log::info('🔐 Encrypted license cache saved (stable fingerprint).');
+        } catch (\Throwable $e) {
+            Log::error('Cache save failed: ' . $e->getMessage());
+        }
     }
 }
